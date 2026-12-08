@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-public enum PromptCategory: String, Codable, CaseIterable, Identifiable {
+public enum PromptCategory: String, Codable, CaseIterable, Identifiable, Sendable {
     case all = "全部"
     case research = "动手前调研"
     case refactor = "越改越乱"

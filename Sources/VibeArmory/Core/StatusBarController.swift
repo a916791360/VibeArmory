@@ -11,13 +11,14 @@ public class StatusBarController: NSObject {
     }
 
     public func setup() {
+        guard statusItem == nil else { return }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
         guard let button = statusItem?.button else { return }
 
-        // Configure system image icon
+        // Configure system image icon (verified macOS 13+ SF Symbols)
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-        if let image = NSImage(systemSymbolName: "bolt.terminal.fill", accessibilityDescription: "VibeArmory")?.withSymbolConfiguration(config) {
+        if let image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "VibeArmory")?.withSymbolConfiguration(config) {
             image.isTemplate = true
             button.image = image
         } else if let fallback = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "VibeArmory") {
@@ -93,13 +94,13 @@ public class StatusBarController: NSObject {
     }
 
     @objc private func openAddPrompt() {
-        NotificationCenter.default.post(name: .vibeArmoryOpenSettingsRequested, object: "add")
         FloatingPanelController.shared.show()
+        NotificationCenter.default.post(name: .vibeArmoryOpenSettingsRequested, object: "add")
     }
 
     @objc private func openSettings() {
-        NotificationCenter.default.post(name: .vibeArmoryOpenSettingsRequested, object: "settings")
         FloatingPanelController.shared.show()
+        NotificationCenter.default.post(name: .vibeArmoryOpenSettingsRequested, object: "settings")
     }
 
     @objc private func quitApp() {

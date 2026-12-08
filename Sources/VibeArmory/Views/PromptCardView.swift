@@ -64,7 +64,7 @@ public struct PromptCardView: View {
                             .clipShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .help("查看完整提示词 (Space)")
+                    .help("查看完整提示词 (⌘I)")
 
                     Button(action: onCopy) {
                         HStack(spacing: 4) {

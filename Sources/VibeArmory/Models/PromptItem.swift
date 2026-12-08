@@ -1,6 +1,6 @@
 import Foundation
 
-public struct PromptItem: Identifiable, Codable, Equatable, Hashable {
+public struct PromptItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var id: UUID
     public var title: String
     public var symptom: String

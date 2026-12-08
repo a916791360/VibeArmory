@@ -10,6 +10,7 @@ public struct EditPromptView: View {
     @State private var symptom: String = ""
     @State private var category: PromptCategory = .custom
     @State private var promptContent: String = ""
+    @State private var showingDeleteConfirm = false
 
     public init(existingItem: PromptItem? = nil, onDismiss: @escaping () -> Void) {
         self.existingItem = existingItem
@@ -18,6 +19,11 @@ public struct EditPromptView: View {
         _symptom = State(initialValue: existingItem?.symptom ?? "")
         _category = State(initialValue: existingItem?.category ?? .custom)
         _promptContent = State(initialValue: existingItem?.promptContent ?? "")
+    }
+
+    private var canSave: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !promptContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var body: some View {
@@ -171,7 +177,7 @@ public struct EditPromptView: View {
 
                         Spacer()
 
-                        Text("建议零输入设计 · 命令 Agent 自行扫描 Git Diff / 规则 / 架构")
+                        Text("Enter 正常换行 · ⌘↵ 快速保存")
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary.opacity(0.7))
                     }
@@ -205,8 +211,7 @@ public struct EditPromptView: View {
                 HStack(alignment: .center) {
                     if let item = existingItem, !item.isPreset {
                         Button(role: .destructive) {
-                            store.delete(id: item.id)
-                            onDismiss()
+                            showingDeleteConfirm = true
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "trash")
@@ -225,6 +230,15 @@ public struct EditPromptView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .alert("确认删除自定义武器？", isPresented: $showingDeleteConfirm) {
+                            Button("取消", role: .cancel) {}
+                            Button("删除", role: .destructive) {
+                                store.delete(id: item.id)
+                                onDismiss()
+                            }
+                        } message: {
+                            Text("删除「\(item.title)」后无法恢复，确定要继续吗？")
+                        }
                     }
 
                     Spacer()
@@ -244,7 +258,7 @@ public struct EditPromptView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 11, weight: .bold))
-                            Text("保存并生效 (Enter)")
+                            Text("保存并生效 (⌘↵)")
                                 .font(.system(size: 12.5, weight: .semibold))
                         }
                         .padding(.horizontal, 16)
@@ -261,30 +275,40 @@ public struct EditPromptView: View {
                         .shadow(color: Color.accentColor.opacity(0.35), radius: 5, x: 0, y: 2)
                     }
                     .buttonStyle(.plain)
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || promptContent.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .opacity(title.trimmingCharacters(in: .whitespaces).isEmpty || promptContent.trimmingCharacters(in: .whitespaces).isEmpty ? 0.5 : 1.0)
+                    .disabled(!canSave)
+                    .opacity(canSave ? 1.0 : 0.5)
                 }
                 .padding(.top, 2)
             }
             .padding(22)
         }
         .frame(width: 730, height: 510)
+        .onReceive(NotificationCenter.default.publisher(for: .vibeArmorySubmitForm)) { _ in
+            if canSave {
+                save()
+            }
+        }
     }
 
     private func save() {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSymptom = symptom.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanContent = promptContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, !cleanContent.isEmpty else { return }
+
         if let existing = existingItem {
             var updated = existing
-            updated.title = title
-            updated.symptom = symptom
+            updated.title = cleanTitle
+            updated.symptom = cleanSymptom
             updated.category = category
-            updated.promptContent = promptContent
+            updated.promptContent = cleanContent
             store.update(updated)
         } else {
             store.add(
-                title: title,
-                symptom: symptom,
+                title: cleanTitle,
+                symptom: cleanSymptom,
                 category: category,
-                promptContent: promptContent,
+                promptContent: cleanContent,
                 icon: "star.fill"
             )
         }

@@ -2,6 +2,10 @@ import AppKit
 
 @MainActor
 public class AppDelegate: NSObject, NSApplicationDelegate {
+    #if DEBUG
+    private var debugObservers: [NSObjectProtocol] = []
+    #endif
+
     public func applicationDidFinishLaunching(_ notification: Notification) {
         // Prevent app from quitting when all windows close
         NSApp.setActivationPolicy(.accessory)
@@ -11,7 +15,15 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         FloatingPanelController.shared.setup()
         HotKeyManager.shared.setup()
 
-        DistributedNotificationCenter.default().addObserver(
+        // Background check for updates if enabled (5s after launch, throttled to once per 24h)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
+            Task { @MainActor in
+                UpdateChecker.shared.checkAutomaticallyIfNeeded()
+            }
+        }
+
+        #if DEBUG
+        let toggleToken = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.antigravity.vibearmory.toggle"),
             object: nil,
             queue: .main
@@ -21,7 +33,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        DistributedNotificationCenter.default().addObserver(
+        let actionToken = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.antigravity.vibearmory.action"),
             object: nil,
             queue: .main
@@ -29,8 +41,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             let action = notif.object as? String
             Task { @MainActor in
                 if action == "add" || action == "settings" || action == "detail" {
-                    NotificationCenter.default.post(name: .vibeArmoryOpenSettingsRequested, object: action)
                     FloatingPanelController.shared.show()
+                    NotificationCenter.default.post(name: .vibeArmoryOpenSettingsRequested, object: action)
                 } else if action == "menu" {
                     StatusBarController.shared.showContextMenu()
                 } else {
@@ -38,6 +50,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        debugObservers = [toggleToken, actionToken]
+        #endif
 
         print("VibeArmory started successfully.")
     }
@@ -53,8 +67,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             let host = (url.host ?? url.path).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             Task { @MainActor in
                 if host == "settings" || host == "add" || host == "detail" {
-                    NotificationCenter.default.post(name: .vibeArmoryOpenSettingsRequested, object: host)
                     FloatingPanelController.shared.show()
+                    NotificationCenter.default.post(name: .vibeArmoryOpenSettingsRequested, object: host)
                 } else if host == "show" {
                     FloatingPanelController.shared.show()
                 } else if host == "menu" {
@@ -67,6 +81,13 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        #if DEBUG
+        for token in debugObservers {
+            DistributedNotificationCenter.default().removeObserver(token)
+        }
+        debugObservers.removeAll()
+        #endif
         HotKeyManager.shared.unregisterHotKey()
+        PromptStore.shared.flushSync()
     }
 }

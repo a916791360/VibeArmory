@@ -1,14 +1,19 @@
 import SwiftUI
 
 public struct FloatingHUDView: View {
+    private enum OverlayRoute: Equatable {
+        case detail(PromptItem)
+        case add
+        case edit(PromptItem)
+        case settings
+    }
+
     @EnvironmentObject private var store: PromptStore
 
     @State private var selectedIndex: Int = 0
-    @State private var showingDetailItem: PromptItem?
-    @State private var showingEditItem: PromptItem?
-    @State private var isAddingNew = false
-    @State private var showingSettings = false
+    @State private var activeOverlay: OverlayRoute?
     @State private var toastMessage: String?
+    @State private var pendingToastWorkItem: DispatchWorkItem?
     @State private var currentHotKeyDisplay = HotKeyManager.shared.currentKeyDisplayString
 
     public var body: some View {
@@ -46,17 +51,32 @@ public struct FloatingHUDView: View {
                 mainContentView
             }
 
-            // Layer 3: Inline Detail Overlay (Pure Liquid Glass)
-            if let detailItem = showingDetailItem {
-                DetailSheetView(
-                    item: detailItem,
-                    onCopy: { copyItem(detailItem) },
-                    onDismiss: {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            showingDetailItem = nil
+            // Layer 3: Mutually Exclusive Active Overlay
+            if let overlay = activeOverlay {
+                Group {
+                    switch overlay {
+                    case .detail(let detailItem):
+                        DetailSheetView(
+                            item: detailItem,
+                            onCopy: { copyItem(detailItem) },
+                            onDismiss: { dismissOverlay() }
+                        )
+                    case .add:
+                        EditPromptView(existingItem: nil) {
+                            dismissOverlay()
+                        }
+                        .environmentObject(store)
+                    case .edit(let editItem):
+                        EditPromptView(existingItem: editItem) {
+                            dismissOverlay()
+                        }
+                        .environmentObject(store)
+                    case .settings:
+                        SettingsView {
+                            dismissOverlay()
                         }
                     }
-                )
+                }
                 .transition(.asymmetric(
                     insertion: .move(edge: .trailing).combined(with: .opacity),
                     removal: .move(edge: .trailing).combined(with: .opacity)
@@ -64,48 +84,7 @@ public struct FloatingHUDView: View {
                 .zIndex(5)
             }
 
-            // Layer 4: Inline New / Edit Overlay
-            if isAddingNew {
-                EditPromptView(existingItem: nil) {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        isAddingNew = false
-                    }
-                }
-                .environmentObject(store)
-                .transition(.asymmetric(
-                    insertion: .move(edge: .trailing).combined(with: .opacity),
-                    removal: .move(edge: .trailing).combined(with: .opacity)
-                ))
-                .zIndex(5)
-            } else if let editItem = showingEditItem {
-                EditPromptView(existingItem: editItem) {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        showingEditItem = nil
-                    }
-                }
-                .environmentObject(store)
-                .transition(.asymmetric(
-                    insertion: .move(edge: .trailing).combined(with: .opacity),
-                    removal: .move(edge: .trailing).combined(with: .opacity)
-                ))
-                .zIndex(5)
-            }
-
-            // Layer 4.5: Inline Preferences & Hotkey Settings Overlay
-            if showingSettings {
-                SettingsView {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        showingSettings = false
-                    }
-                }
-                .transition(.asymmetric(
-                    insertion: .move(edge: .trailing).combined(with: .opacity),
-                    removal: .move(edge: .trailing).combined(with: .opacity)
-                ))
-                .zIndex(6)
-            }
-
-            // Layer 5: Toast Overlay
+            // Layer 4: Toast Overlay
             if let msg = toastMessage {
                 ToastView(message: msg)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -163,7 +142,10 @@ public struct FloatingHUDView: View {
             handleMoveUp()
         }
         .onReceive(NotificationCenter.default.publisher(for: .vibeArmoryConfirmSelection)) { _ in
-            handleConfirm()
+            handleConfirm(forceDismiss: false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .vibeArmoryConfirmAndDismiss)) { _ in
+            handleConfirm(forceDismiss: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .vibeArmoryDismissOrBack)) { _ in
             handleDismissOrBack()
@@ -171,19 +153,13 @@ public struct FloatingHUDView: View {
         .onReceive(NotificationCenter.default.publisher(for: .vibeArmoryOpenSettingsRequested)) { notif in
             let action = notif.object as? String
             if action == "settings" {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    showingSettings = true
-                }
+                presentOverlay(.settings)
             } else if action == "add" {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    isAddingNew = true
-                }
+                presentOverlay(.add)
             } else if action == "detail" {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    if !store.filteredItems.isEmpty {
-                        let idx = max(0, min(selectedIndex, store.filteredItems.count - 1))
-                        showingDetailItem = store.filteredItems[idx]
-                    }
+                if !store.filteredItems.isEmpty {
+                    let idx = max(0, min(selectedIndex, store.filteredItems.count - 1))
+                    presentOverlay(.detail(store.filteredItems[idx]))
                 }
             }
         }
@@ -196,6 +172,37 @@ public struct FloatingHUDView: View {
         .onChange(of: store.selectedCategory) { _ in
             selectedIndex = 0
         }
+        .onChange(of: activeOverlay) { newOverlay in
+            let isForm: Bool
+            let isSettings: Bool
+            switch newOverlay {
+            case .add, .edit:
+                isForm = true
+                isSettings = false
+            case .settings:
+                isForm = false
+                isSettings = true
+            default:
+                isForm = false
+                isSettings = false
+            }
+            FloatingPanelController.shared.updateOverlayState(
+                isFormActive: isForm,
+                isSettingsActive: isSettings
+            )
+        }
+    }
+
+    private func presentOverlay(_ route: OverlayRoute) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            activeOverlay = route
+        }
+    }
+
+    private func dismissOverlay() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            activeOverlay = nil
+        }
     }
 
     // MARK: - Column 1: Left Sidebar
@@ -204,7 +211,7 @@ public struct FloatingHUDView: View {
         VStack(spacing: 0) {
             // App Brand Header
             HStack(spacing: 8) {
-                if let logoImg = loadLogoImage() {
+                if let logoImg = AppAssets.logoImage {
                     Image(nsImage: logoImg)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -216,7 +223,7 @@ public struct FloatingHUDView: View {
                             .fill(Color.accentColor.opacity(0.2))
                             .frame(width: 24, height: 24)
 
-                        Image(systemName: "bolt.terminal.fill")
+                        Image(systemName: "bolt.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.accentColor)
                     }
@@ -316,9 +323,7 @@ public struct FloatingHUDView: View {
 
             // Sidebar Bottom: Add Custom Weapon Action
             Button(action: {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    isAddingNew = true
-                }
+                presentOverlay(.add)
             }) {
                 HStack(spacing: 6) {
                     Image(systemName: "plus.circle.fill")
@@ -408,9 +413,7 @@ public struct FloatingHUDView: View {
 
             // Action Button: Settings
             Button(action: {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    showingSettings = true
-                }
+                presentOverlay(.settings)
             }) {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 11.5, weight: .medium))
@@ -451,14 +454,10 @@ public struct FloatingHUDView: View {
                                     copyItem(item)
                                 },
                                 onDetail: {
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                        showingDetailItem = item
-                                    }
+                                    presentOverlay(.detail(item))
                                 },
                                 onEdit: {
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                        showingEditItem = item
-                                    }
+                                    presentOverlay(.edit(item))
                                 },
                                 onDelete: {
                                     deleteCustomItem(item)
@@ -532,7 +531,7 @@ public struct FloatingHUDView: View {
     // MARK: - Keyboard Handling
 
     private func handleMoveDown() {
-        guard showingDetailItem == nil && showingEditItem == nil && !isAddingNew && !showingSettings else { return }
+        guard activeOverlay == nil else { return }
         let total = store.filteredItems.count
         if total > 0 {
             selectedIndex = min(selectedIndex + 1, total - 1)
@@ -540,49 +539,38 @@ public struct FloatingHUDView: View {
     }
 
     private func handleMoveUp() {
-        guard showingDetailItem == nil && showingEditItem == nil && !isAddingNew && !showingSettings else { return }
+        guard activeOverlay == nil else { return }
         if store.filteredItems.count > 0 {
             selectedIndex = max(selectedIndex - 1, 0)
         }
     }
 
-    private func handleConfirm() {
-        if let detail = showingDetailItem {
-            copyItem(detail)
-            showingDetailItem = nil
+    private func handleConfirm(forceDismiss: Bool) {
+        switch activeOverlay {
+        case .detail(let detail):
+            copyItem(detail, forceDismiss: forceDismiss)
+            dismissOverlay()
+        case .add, .edit, .settings:
+            // Never hijack Enter for list copy while editing forms or viewing settings
             return
-        }
-
-        let items = store.filteredItems
-        if selectedIndex >= 0 && selectedIndex < items.count {
-            copyItem(items[selectedIndex])
+        case nil:
+            let items = store.filteredItems
+            if selectedIndex >= 0 && selectedIndex < items.count {
+                copyItem(items[selectedIndex], forceDismiss: forceDismiss)
+            }
         }
     }
 
     private func handleDismissOrBack() {
-        if showingSettings {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                showingSettings = false
-            }
-        } else if showingDetailItem != nil {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                showingDetailItem = nil
-            }
-        } else if showingEditItem != nil {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                showingEditItem = nil
-            }
-        } else if isAddingNew {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                isAddingNew = false
-            }
+        if activeOverlay != nil {
+            dismissOverlay()
         } else {
             NotificationCenter.default.post(name: .vibeArmoryToggleRequested, object: nil)
         }
     }
 
-    private func copyItem(_ item: PromptItem) {
-        ClipboardManager.shared.copy(prompt: item)
+    private func copyItem(_ item: PromptItem, forceDismiss: Bool = false) {
+        ClipboardManager.shared.copy(prompt: item, forceDismiss: forceDismiss)
         store.incrementUsage(id: item.id)
         showToast("已装填: \(item.title)")
     }
@@ -600,33 +588,14 @@ public struct FloatingHUDView: View {
     }
 
     private func showToast(_ message: String) {
+        pendingToastWorkItem?.cancel()
         toastMessage = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            if toastMessage == message {
-                withAnimation(.easeOut(duration: 0.22)) {
-                    toastMessage = nil
-                }
+        let workItem = DispatchWorkItem {
+            withAnimation(.easeOut(duration: 0.22)) {
+                toastMessage = nil
             }
         }
-    }
-
-    private func loadLogoImage() -> NSImage? {
-        if let appIcon = NSImage(named: "AppIcon") {
-            return appIcon
-        }
-
-        let possiblePaths = [
-            Bundle.main.bundlePath + "/Contents/Resources/AppLogo.png",
-            Bundle.main.bundlePath + "/Contents/Resources/AppIcon.icns",
-            FileManager.default.currentDirectoryPath + "/Sources/VibeArmory/Resources/AppLogo.png"
-        ]
-
-        for path in possiblePaths {
-            if FileManager.default.fileExists(atPath: path),
-               let img = NSImage(contentsOfFile: path) {
-                return img
-            }
-        }
-        return nil
+        pendingToastWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: workItem)
     }
 }

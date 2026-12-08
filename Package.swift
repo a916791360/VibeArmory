@@ -19,6 +19,11 @@ let package = Package(
             dependencies: [],
             path: "Sources/VibeArmory",
             exclude: ["App/Info.plist", "Resources"]
+        ),
+        .testTarget(
+            name: "VibeArmoryTests",
+            dependencies: ["VibeArmory"],
+            path: "Tests/VibeArmoryTests"
         )
     ]
 )

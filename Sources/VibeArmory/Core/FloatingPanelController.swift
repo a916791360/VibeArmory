@@ -10,6 +10,9 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
     private var previousApp: NSRunningApplication?
     private var cancellables = Set<AnyCancellable>()
     private var lastShowTime: Date = .distantPast
+    private var visibilityEpoch: UInt64 = 0
+    private var pendingHideWorkItem: DispatchWorkItem?
+    private var pendingResignWorkItem: DispatchWorkItem?
 
     public var isVisible: Bool {
         panel?.isVisible ?? false
@@ -21,6 +24,8 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     public func setup() {
+        guard panel == nil else { return }
+
         let hudView = FloatingHUDView()
             .environmentObject(PromptStore.shared)
 
@@ -34,6 +39,11 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
         self.panel = panel
     }
 
+    public func updateOverlayState(isFormActive: Bool, isSettingsActive: Bool) {
+        panel?.isFormOverlayActive = isFormActive
+        panel?.isSettingsOverlayActive = isSettingsActive
+    }
+
     private func setupNotifications() {
         NotificationCenter.default.publisher(for: .vibeArmoryToggleRequested)
             .sink { [weak self] _ in
@@ -43,10 +53,16 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
 
         NotificationCenter.default.publisher(for: .vibeArmoryPromptCopied)
             .sink { [weak self] _ in
-                // Dismiss after a very short delay so user sees feedback, then refocus previous app
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    self?.hide(restoreFocus: true)
+                guard let self = self else { return }
+                self.pendingHideWorkItem?.cancel()
+                let epochAtCopy = self.visibilityEpoch
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self = self, self.visibilityEpoch == epochAtCopy else { return }
+                    self.hide(restoreFocus: true)
                 }
+                self.pendingHideWorkItem = workItem
+                // Dismiss after a short delay so user sees feedback, then refocus previous app
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: workItem)
             }
             .store(in: &cancellables)
     }
@@ -60,12 +76,18 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     public func show() {
+        pendingHideWorkItem?.cancel()
+        pendingHideWorkItem = nil
+        pendingResignWorkItem?.cancel()
+        pendingResignWorkItem = nil
+
+        visibilityEpoch &+= 1
         lastShowTime = Date()
-        guard let panel = panel else {
+
+        if panel == nil {
             setup()
-            show()
-            return
         }
+        guard let panel = panel else { return }
 
         // Save current frontmost application so we can restore focus upon paste
         if let frontApp = NSWorkspace.shared.frontmostApplication,
@@ -73,8 +95,10 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
             self.previousApp = frontApp
         }
 
-        // Center on the active screen
-        if let screen = NSScreen.main {
+        // Center on the screen currently under the mouse cursor (multi-monitor friendly)
+        let mouseLocation = NSEvent.mouseLocation
+        let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) ?? NSScreen.main
+        if let screen = targetScreen {
             let screenRect = screen.visibleFrame
             let x = screenRect.midX - (panel.frame.width / 2)
             let y = screenRect.midY - (panel.frame.height / 2) + 60 // slightly higher than center
@@ -93,15 +117,23 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     public func hide(restoreFocus: Bool = true) {
+        pendingHideWorkItem?.cancel()
+        pendingHideWorkItem = nil
+        pendingResignWorkItem?.cancel()
+        pendingResignWorkItem = nil
+
         guard let panel = panel, panel.isVisible else { return }
+        visibilityEpoch &+= 1
+        let hideEpoch = visibilityEpoch
         let targetApp = self.previousApp
 
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.12
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0.0
-        }, completionHandler: {
-            DispatchQueue.main.async {
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self = self, self.visibilityEpoch == hideEpoch else { return }
                 panel.orderOut(nil)
                 if restoreFocus {
                     targetApp?.activate(options: [.activateIgnoringOtherApps])
@@ -112,8 +144,10 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
 
     // Auto hide when clicking outside to another application
     public func windowDidResignKey(_ notification: Notification) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self = self else { return }
+        pendingResignWorkItem?.cancel()
+        let resignEpoch = visibilityEpoch
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self = self, self.visibilityEpoch == resignEpoch else { return }
             // Ignore resignKey events within 0.35s of showing, preventing spurious hide from accessory activation
             if Date().timeIntervalSince(self.lastShowTime) < 0.35 {
                 return
@@ -124,5 +158,7 @@ public class FloatingPanelController: NSObject, NSWindowDelegate {
                 self.hide(restoreFocus: false)
             }
         }
+        pendingResignWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: workItem)
     }
 }

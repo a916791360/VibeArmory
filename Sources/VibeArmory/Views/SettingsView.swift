@@ -5,12 +5,18 @@ import AppKit
 public struct SettingsView: View {
     public let onDismiss: () -> Void
 
+    @ObservedObject private var updateChecker = UpdateChecker.shared
     @State private var selectedOption: HotKeyOption = HotKeyManager.shared.currentOption
     @State private var isRecording = false
     @State private var eventMonitor: Any?
-    @State private var recordHint = "点击录制自定义快捷键"
     @State private var autoDismissOnCopy: Bool = UserDefaults.standard.object(forKey: "VibeArmory_AutoDismissOnCopy") as? Bool ?? true
     @State private var feedbackText: String?
+    @State private var isFeedbackError = false
+    @State private var pendingFeedbackWorkItem: DispatchWorkItem?
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.6"
+    }
 
     public init(onDismiss: @escaping () -> Void) {
         self.onDismiss = onDismiss
@@ -89,6 +95,8 @@ public struct SettingsView: View {
         .frame(width: 730, height: 510)
         .onDisappear {
             stopRecording()
+            pendingFeedbackWorkItem?.cancel()
+            pendingFeedbackWorkItem = nil
         }
     }
 
@@ -216,7 +224,7 @@ public struct SettingsView: View {
                     if let feedback = feedbackText {
                         Text(feedback)
                             .font(.system(size: 11))
-                            .foregroundColor(.accentColor)
+                            .foregroundColor(isFeedbackError ? .red : .accentColor)
                             .transition(.opacity)
                     }
                 }
@@ -243,7 +251,7 @@ public struct SettingsView: View {
                         Text("装弹后瞬间隐退并归还光标焦点")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundColor(.primary)
-                        Text("按回车复制武器后，弹窗立即隐藏，IDE / 聊天窗口直接处于激活状态，可直接 ⌘V 上屏")
+                        Text("按回车复制武器后，弹窗立即隐藏，IDE / 聊天窗口直接处于激活状态，可直接 ⌘V 上屏（任何时候按 ⌘↵ 均可强制装弹并隐藏）")
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                     }
@@ -256,6 +264,27 @@ public struct SettingsView: View {
                         .onChange(of: autoDismissOnCopy) { val in
                             UserDefaults.standard.set(val, forKey: "VibeArmory_AutoDismissOnCopy")
                         }
+                }
+
+                Divider()
+                    .background(Color(nsColor: .separatorColor).opacity(0.25))
+
+                // Auto check updates on launch
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自动检查更新")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(.primary)
+                        Text("启动时自动检查 GitHub 新版本发布（每 24 小时最多检查一次）")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+
+                    Spacer()
+
+                    Toggle("", isOn: $updateChecker.isAutoCheckEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
                 }
             }
             .padding(11)
@@ -275,7 +304,7 @@ public struct SettingsView: View {
 
             // About App Row
             HStack(alignment: .center, spacing: 14) {
-                if let logoImg = loadLogoImage() {
+                if let logoImg = AppAssets.logoImage {
                     Image(nsImage: logoImg)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -293,7 +322,7 @@ public struct SettingsView: View {
                                 )
                             )
                             .frame(width: 44, height: 44)
-                        Image(systemName: "bolt.terminal.fill")
+                        Image(systemName: "bolt.fill")
                             .font(.system(size: 22, weight: .medium))
                             .foregroundColor(.accentColor)
                     }
@@ -304,7 +333,7 @@ public struct SettingsView: View {
                         Text("VibeArmory · Vibe 军火库")
                             .font(.system(size: 14, weight: .bold))
 
-                        Text("v0.1.5")
+                        Text("v\(appVersion)")
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -318,26 +347,61 @@ public struct SettingsView: View {
                         .foregroundColor(.secondary)
                 }
 
-                Spacer()
+                Spacer(minLength: 10)
 
-                Link(destination: URL(string: "https://github.com/a916791360/VibeArmory")!) {
-                    HStack(spacing: 4) {
-                        Text("GitHub 源码")
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 9, weight: .semibold))
+                HStack(spacing: 8) {
+                    if let repoURL = URL(string: "https://github.com/a916791360/VibeArmory") {
+                        Link(destination: repoURL) {
+                            HStack(spacing: 4) {
+                                Text("GitHub 源码")
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.accentColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .background(Color.accentColor.opacity(0.08))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(Color.accentColor.opacity(0.2), lineWidth: 0.8)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
                     }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(.accentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5.5)
-                    .background(Color.accentColor.opacity(0.08))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color.accentColor.opacity(0.2), lineWidth: 0.8)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                    Button(action: {
+                        UpdateChecker.shared.checkForUpdates(isUserInitiated: true)
+                    }) {
+                        HStack(spacing: 5) {
+                            if updateChecker.isChecking {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .frame(width: 11, height: 11)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            Text(updateChecker.isChecking ? "检查中..." : "检查更新")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(updateChecker.isChecking)
+                    .opacity(updateChecker.isChecking ? 0.65 : 1.0)
+                    .fixedSize()
                 }
-                .buttonStyle(.plain)
             }
             .padding(14)
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.48))
@@ -352,8 +416,9 @@ public struct SettingsView: View {
     // MARK: - Recording Logic
 
     private func startRecording() {
+        stopRecording()
         isRecording = true
-        recordHint = "请在键盘上按下新的组合键 (按 Esc 取消)..."
+        HotKeyManager.shared.pauseForRecording()
 
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 { // Esc cancels recording
@@ -362,51 +427,47 @@ public struct SettingsView: View {
             }
 
             if let option = HotKeyOption.from(event: event) {
+                self.stopRecording(resumePrevious: false)
                 self.applyHotKey(option)
-                self.stopRecording()
                 return nil
             }
             return event
         }
     }
 
-    private func stopRecording() {
+    private func stopRecording(resumePrevious: Bool = true) {
         isRecording = false
-        recordHint = "点击录制自定义快捷键"
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
             eventMonitor = nil
         }
+        if resumePrevious {
+            HotKeyManager.shared.resumeAfterRecording()
+        }
     }
 
     private func applyHotKey(_ option: HotKeyOption) {
-        selectedOption = option
-        HotKeyManager.shared.updateHotKey(option)
-        feedbackText = "已成功绑定热键: \(option.displayString)"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-            feedbackText = nil
+        let status = HotKeyManager.shared.updateHotKey(option)
+        selectedOption = HotKeyManager.shared.currentOption
+
+        switch status {
+        case .registered(let active):
+            showFeedback("已成功绑定热键: \(active.displayString)", isError: false)
+        case .conflictReverted(let requested, let active):
+            showFeedback("\(requested.displayString) 与系统冲突，已保留 \(active.displayString)", isError: true)
+        case .failed(let requested):
+            showFeedback("\(requested.displayString) 注册失败，请换用其他组合键", isError: true)
         }
     }
 
-    private func loadLogoImage() -> NSImage? {
-        if let appIcon = NSImage(named: "AppIcon") {
-            return appIcon
+    private func showFeedback(_ text: String, isError: Bool) {
+        pendingFeedbackWorkItem?.cancel()
+        isFeedbackError = isError
+        feedbackText = text
+        let workItem = DispatchWorkItem {
+            feedbackText = nil
         }
-
-        let possiblePaths = [
-            Bundle.main.bundlePath + "/Contents/Resources/AppLogo.png",
-            Bundle.main.bundlePath + "/Contents/Resources/AppIcon.icns",
-            FileManager.default.currentDirectoryPath + "/Sources/VibeArmory/Resources/AppLogo.png",
-            FileManager.default.currentDirectoryPath + "/dist/VibeArmory.app/Contents/Resources/AppLogo.png",
-            FileManager.default.currentDirectoryPath + "/design-demos/AppLogo.png"
-        ]
-
-        for path in possiblePaths {
-            if FileManager.default.fileExists(atPath: path),
-               let img = NSImage(contentsOfFile: path) {
-                return img
-            }
-        }
-        return nil
+        pendingFeedbackWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: workItem)
     }
 }
